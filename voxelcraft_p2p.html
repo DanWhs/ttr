@@ -1,0 +1,1912 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>VoxelCraft P2P - Sandbox & Controller Smartphone</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- PeerJS per connessioni P2P WebRTC -->
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <!-- QRCode.js per generare il codice QR istantaneo -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <!-- Tone.js per sintesi audio procedurale -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=VT323&family=Inter:wght@400;600;800&display=swap');
+        
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #111;
+            font-family: 'Inter', sans-serif;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        .pixel-font {
+            font-family: 'VT323', monospace;
+        }
+
+        #game-canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        /* Mirino centrale */
+        #crosshair {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            width: 22px;
+            height: 22px;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+            z-index: 10;
+        }
+        #crosshair::before, #crosshair::after {
+            content: '';
+            position: absolute;
+            background: rgba(255, 255, 255, 0.9);
+            mix-blend-mode: difference;
+        }
+        #crosshair::before {
+            top: 10px; left: 0; width: 22px; height: 2px;
+        }
+        #crosshair::after {
+            top: 0; left: 10px; width: 2px; height: 22px;
+        }
+
+        /* Hotbar stile voxel */
+        .slot {
+            width: 54px;
+            height: 54px;
+            background: rgba(24, 24, 27, 0.85);
+            border: 3px solid #52525b;
+            box-shadow: inset 0 0 10px rgba(0,0,0,0.85);
+            transition: transform 0.1s, border-color 0.1s;
+            position: relative;
+        }
+        .slot.active {
+            border-color: #facc15;
+            transform: scale(1.12);
+            background: rgba(63, 63, 70, 0.95);
+            box-shadow: 0 0 15px rgba(250, 204, 21, 0.45);
+        }
+
+        /* Stile Controller Smartphone */
+        .touch-zone {
+            touch-action: none;
+        }
+        .joy-base {
+            width: 130px;
+            height: 130px;
+            background: rgba(255, 255, 255, 0.08);
+            border: 2px solid rgba(255, 255, 255, 0.25);
+            border-radius: 50%;
+            position: relative;
+            backdrop-filter: blur(4px);
+        }
+        .joy-stick {
+            width: 54px;
+            height: 54px;
+            background: radial-gradient(circle at 30% 30%, rgba(255,255,255,0.85), rgba(200,200,200,0.4));
+            border-radius: 50%;
+            position: absolute;
+            top: 36px;
+            left: 36px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.6);
+            pointer-events: none;
+        }
+        .action-btn {
+            backdrop-filter: blur(6px);
+            transition: transform 0.05s, background-color 0.1s;
+            touch-action: none;
+        }
+        .action-btn:active {
+            transform: scale(0.9);
+        }
+
+        /* Effetto danno schermo */
+        #damage-overlay {
+            position: fixed;
+            inset: 0;
+            background: radial-gradient(circle, transparent 45%, rgba(220, 20, 20, 0.7) 100%);
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.2s;
+            z-index: 15;
+        }
+
+        /* Scrollbar nascosta per inventario mobile */
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- ========================================== -->
+    <!-- MODALITÀ 1: HOST PC (GIOCO 3D PRINCIPALE)  -->
+    <!-- ========================================== -->
+    <div id="host-container" class="relative w-full h-full">
+        <canvas id="game-canvas"></canvas>
+        <div id="damage-overlay"></div>
+        <div id="crosshair"></div>
+
+        <!-- Notifica Toast Host -->
+        <div id="host-toast" class="fixed top-20 left-1/2 -translate-x-1/2 bg-black/80 text-emerald-300 border border-emerald-500/40 px-4 py-2 rounded-full text-sm font-semibold shadow-xl opacity-0 pointer-events-none transition-opacity duration-300 z-40">
+            Notifica
+        </div>
+
+        <!-- HUD Superiore: Stato, Ora, P2P QR Button -->
+        <div class="fixed top-4 left-4 right-4 flex justify-between items-start z-20 pointer-events-none">
+            <!-- Barra Vita, Fame, Modalità e Info -->
+            <div class="bg-black/65 backdrop-blur-md p-3.5 rounded-2xl border border-white/15 text-white pointer-events-auto shadow-xl">
+                <div class="flex flex-wrap items-center gap-4 mb-2">
+                    <div>
+                        <div class="text-[10px] text-gray-400 uppercase font-bold tracking-wider">Salute & Fame</div>
+                        <div class="flex items-center gap-3">
+                            <div id="health-bar" class="flex gap-0.5 text-red-500 text-base">❤️❤️❤️❤️❤️❤️❤️❤️❤️❤️</div>
+                            <div id="hunger-bar" class="flex gap-0.5 text-amber-500 text-base">🍖🍖🍖🍖🍖</div>
+                        </div>
+                    </div>
+                    <div class="border-l border-white/20 pl-4">
+                        <div class="text-[10px] text-gray-400 uppercase font-bold tracking-wider">Ciclo & Modalità</div>
+                        <div class="flex items-center gap-2">
+                            <span id="time-display" class="pixel-font text-xl text-amber-300">☀️ 08:00</span>
+                            <span id="mode-badge" class="text-xs font-bold px-2 py-0.5 rounded bg-emerald-600/80 text-white">SOPRAVVIVENZA</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="text-xs text-gray-300 flex flex-wrap gap-3 items-center">
+                    <span id="pos-display" class="font-mono">X: 0 Y: 0 Z: 0</span>
+                    <span>•</span>
+                    <span id="mob-count">Creature: 0</span>
+                    <span>•</span>
+                    <button id="switch-mode-host-btn" class="text-amber-300 hover:underline font-semibold cursor-pointer">Cambia Modalità [M]</button>
+                </div>
+            </div>
+
+            <!-- Pulsante Connessione Controller Smartphone -->
+            <div class="flex flex-col items-end gap-2 pointer-events-auto">
+                <button id="toggle-qr-btn" class="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold px-4 py-2.5 rounded-xl shadow-lg border border-emerald-400/30 flex items-center gap-2 transition cursor-pointer">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"></path></svg>
+                    <span id="p2p-status-text">Collega Smartphone (QR)</span>
+                </button>
+                
+                <!-- Pannello QR Code in-game -->
+                <div id="qr-modal" class="hidden bg-zinc-900/95 backdrop-blur-xl p-4 rounded-2xl border border-white/20 shadow-2xl text-white w-72 transition-all">
+                    <div class="flex justify-between items-center mb-2">
+                        <h3 class="font-bold text-sm text-emerald-400">CONTROLLER P2P WIRELESS</h3>
+                        <button id="close-qr-btn" class="text-gray-400 hover:text-white text-xl leading-none cursor-pointer">&times;</button>
+                    </div>
+                    <p class="text-xs text-gray-300 mb-3">Inquadra il QR con la fotocamera dello smartphone per usarlo come gamepad e inventario:</p>
+                    <div class="bg-white p-3 rounded-xl flex justify-center items-center mb-3 shadow-inner">
+                        <div id="qrcode-hud"></div>
+                    </div>
+                    <div class="text-[11px] text-center text-gray-400 break-all bg-black/40 p-2 rounded-lg font-mono peer-id-label">
+                        Inizializzazione rete P2P...
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Hotbar Inferiore PC -->
+        <div class="fixed bottom-4 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 z-20 pointer-events-none">
+            <div id="selected-item-name" class="bg-black/70 text-white text-xs font-bold px-3 py-1 rounded-full border border-white/10 tracking-wide">
+                Blocco d'Erba
+            </div>
+            <div id="host-hotbar" class="flex gap-2 bg-black/60 backdrop-blur-md p-2 rounded-2xl border border-white/15 pointer-events-auto">
+                <!-- Slot generati da JS -->
+            </div>
+        </div>
+
+        <!-- Schermata Principale di Avvio / Pausa con QR Code Integrato -->
+        <div id="start-overlay" class="fixed inset-0 bg-gradient-to-b from-black/75 via-zinc-950/85 to-black/90 backdrop-blur-md z-30 flex items-center justify-center text-white p-4 md:p-8 overflow-y-auto">
+            <div class="max-w-5xl w-full grid grid-cols-1 lg:grid-cols-12 gap-6 items-center bg-zinc-900/80 border border-white/15 rounded-3xl p-6 md:p-8 shadow-2xl">
+                
+                <!-- Colonna Sinistra: Titolo, Comandi & Avvio (7 colonne) -->
+                <div class="lg:col-span-7 flex flex-col items-center lg:items-start text-center lg:text-left">
+                    <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 text-xs font-bold mb-2">
+                        <span>✨ MOTORE HD INSTANCED</span>
+                        <span>•</span>
+                        <span>RENDER DISTANCE ESTESA</span>
+                    </div>
+                    <h1 id="overlay-title" class="pixel-font text-6xl md:text-7xl text-emerald-400 drop-shadow-[0_4px_4px_rgba(0,0,0,0.9)] leading-none mb-3">VOXELCRAFT P2P</h1>
+                    <p id="overlay-subtitle" class="text-gray-300 mb-5 text-sm md:text-base leading-relaxed">
+                        Esplora un vasto mondo voxel ad alta distanza visiva con biomi, alberi, caverne, ciclo giorno/notte dinamico e mob. Gioca subito da PC oppure inquadra il <b>QR Code qui accanto</b> con lo smartphone per usarlo come controller wireless!
+                    </p>
+                    
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 w-full mb-6 text-xs text-left bg-black/40 p-3.5 rounded-2xl border border-white/10">
+                        <div><span class="text-emerald-400 font-bold">WASD</span>: Muovi</div>
+                        <div><span class="text-emerald-400 font-bold">SPAZIO</span>: Salta / Vola</div>
+                        <div><span class="text-emerald-400 font-bold">CLICK SX</span>: Scava / Colpisci</div>
+                        <div><span class="text-emerald-400 font-bold">CLICK DX</span>: Piazza / Mangia</div>
+                        <div><span class="text-emerald-400 font-bold">1-8 / ROTELLA</span>: Slot</div>
+                        <div><span class="text-emerald-400 font-bold">M</span>: Creativa/Sopravv.</div>
+                        <div><span class="text-emerald-400 font-bold">F</span>: Volo (Creativa)</div>
+                        <div><span class="text-emerald-400 font-bold">ESC</span>: Pausa / QR</div>
+                    </div>
+
+                    <div class="flex flex-wrap justify-center lg:justify-start gap-3 w-full">
+                        <button id="play-btn" class="flex-1 sm:flex-none bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-3.5 px-8 rounded-xl text-lg shadow-lg border-b-4 border-emerald-800 active:border-b-0 active:translate-y-1 transition cursor-pointer">
+                            ▶ ENTRA NEL MONDO
+                        </button>
+                        <button id="reset-world-btn" class="bg-zinc-800 hover:bg-zinc-700 text-white font-semibold py-3.5 px-5 rounded-xl text-sm shadow-lg border-b-4 border-zinc-950 active:border-b-0 active:translate-y-1 transition cursor-pointer">
+                            🌍 RIGENERA MONDO
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Colonna Destra: QR Code Controller Smartphone sempre visibile (5 colonne) -->
+                <div class="lg:col-span-5 bg-zinc-950/90 border border-emerald-500/30 rounded-2xl p-5 flex flex-col items-center text-center shadow-inner">
+                    <div class="flex items-center gap-2 text-emerald-400 font-extrabold text-sm tracking-wide uppercase mb-1">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"></path></svg>
+                        <span>Controller Smartphone P2P</span>
+                    </div>
+                    <p class="text-xs text-gray-400 mb-3">
+                        Inquadra con la fotocamera del telefono per collegarlo istantaneamente senza app:
+                    </p>
+                    <div class="bg-white p-3.5 rounded-2xl shadow-lg mb-3 flex items-center justify-center">
+                        <div id="qrcode-main"></div>
+                    </div>
+                    <div id="main-qr-status" class="text-xs font-semibold text-amber-300 mb-1 flex items-center gap-1.5">
+                        <span class="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
+                        <span>In attesa dello smartphone...</span>
+                    </div>
+                    <div class="text-[11px] text-gray-500 font-mono peer-id-label">
+                        Connessione alla rete P2P...
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- MODALITÀ 2: CONTROLLER SMARTPHONE P2P      -->
+    <!-- ========================================== -->
+    <div id="controller-container" class="hidden fixed inset-0 bg-zinc-950 text-white flex flex-col justify-between overflow-hidden select-none">
+        
+        <!-- Barra Superiore Controller -->
+        <div class="flex items-center justify-between px-3 py-2 bg-zinc-900 border-b border-white/10 z-20">
+            <div class="flex items-center gap-2">
+                <span id="ctrl-conn-dot" class="w-3 h-3 rounded-full bg-amber-400 animate-pulse"></span>
+                <span id="ctrl-conn-text" class="text-xs font-bold tracking-wider uppercase text-gray-300">Connessione...</span>
+            </div>
+            
+            <!-- Stato Giocatore Sincronizzato -->
+            <div class="flex items-center gap-3 text-xs">
+                <span id="ctrl-health" class="text-red-400 font-bold">❤️ 20</span>
+                <span id="ctrl-mode-tag" class="px-2 py-0.5 rounded bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 font-bold text-[10px]">SOPRAVVIVENZA</span>
+            </div>
+
+            <!-- Pulsanti Menu: Inventario, Comandi, Esci -->
+            <div class="flex items-center gap-1.5">
+                <button id="btn-open-inv" class="bg-amber-600 hover:bg-amber-500 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 shadow">
+                    🎒 Inventario
+                </button>
+                <button id="btn-open-help" class="bg-sky-600 hover:bg-sky-500 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold shadow">
+                    ❓ Comandi
+                </button>
+                <button id="btn-exit-game" class="bg-red-600 hover:bg-red-500 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold shadow">
+                    🚪 Esci
+                </button>
+            </div>
+        </div>
+
+        <!-- Area Centrale Gamepad (Stick Sinistro, Hotbar Rapida, Visuale & Azioni Destra) -->
+        <div class="relative flex-1 flex items-center justify-between px-4 py-2 overflow-hidden">
+            
+            <!-- Zona Sinistra: Joystick Movimento -->
+            <div class="flex flex-col items-center justify-center z-10">
+                <div id="left-joy-zone" class="joy-base touch-zone">
+                    <div id="left-joy-stick" class="joy-stick"></div>
+                </div>
+                <span class="text-[10px] text-gray-500 mt-1.5 font-semibold uppercase tracking-widest">Movimento</span>
+            </div>
+
+            <!-- Centro: Hotbar Rapida Selezionabile -->
+            <div class="flex flex-col items-center justify-end h-full pb-2 z-10 max-w-[46%]">
+                <div id="ctrl-active-item-label" class="text-[11px] font-bold text-amber-300 mb-1 truncate max-w-full">Blocco d'Erba</div>
+                <div id="ctrl-hotbar" class="flex gap-1.5 overflow-x-auto no-scrollbar bg-zinc-900/90 p-1.5 rounded-xl border border-white/15 max-w-full">
+                    <!-- Popolato via JS -->
+                </div>
+            </div>
+
+            <!-- Zona Destra: Touchpad Visuale + Pulsanti Azione -->
+            <div class="relative h-full flex items-center justify-end gap-3 z-10">
+                <!-- Area Touchpad per ruotare la visuale -->
+                <div id="look-touch-zone" class="touch-zone w-32 sm:w-44 h-44 bg-white/5 border border-white/15 rounded-2xl flex flex-col items-center justify-center text-center p-2">
+                    <svg class="w-6 h-6 text-white/40 mb-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path></svg>
+                    <span class="text-[10px] text-gray-400 font-semibold uppercase">Trascina Visuale</span>
+                </div>
+
+                <!-- Pulsanti Azione: Attacca/Scava, Piazza/Usa, Salta, Vola -->
+                <div class="flex flex-col gap-2">
+                    <div class="flex gap-2">
+                        <button id="btn-attack" class="action-btn w-16 h-16 rounded-2xl bg-red-600/80 border-2 border-red-400 flex flex-col items-center justify-center shadow-lg">
+                            <span class="text-xl">⛏️</span>
+                            <span class="text-[9px] font-bold uppercase">Scava/Colpisci</span>
+                        </button>
+                        <button id="btn-place" class="action-btn w-16 h-16 rounded-2xl bg-emerald-600/80 border-2 border-emerald-400 flex flex-col items-center justify-center shadow-lg">
+                            <span class="text-xl">🧱</span>
+                            <span class="text-[9px] font-bold uppercase">Piazza/Usa</span>
+                        </button>
+                    </div>
+                    <div class="flex gap-2">
+                        <button id="btn-jump" class="action-btn flex-1 h-14 rounded-2xl bg-sky-600/80 border-2 border-sky-400 flex flex-col items-center justify-center shadow-lg">
+                            <span class="text-lg">⬆️</span>
+                            <span class="text-[9px] font-bold uppercase">Salta</span>
+                        </button>
+                        <button id="btn-fly" class="action-btn w-14 h-14 rounded-2xl bg-purple-600/80 border-2 border-purple-400 flex flex-col items-center justify-center shadow-lg">
+                            <span class="text-lg">🪽</span>
+                            <span class="text-[9px] font-bold uppercase">Volo</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ========================================== -->
+        <!-- MODALE INVENTARIO (CREATIVA & SOPRAVVIVENZA) -->
+        <!-- ========================================== -->
+        <div id="ctrl-inventory-modal" class="hidden fixed inset-0 bg-zinc-950/95 z-30 flex flex-col p-4">
+            <div class="flex items-center justify-between border-b border-white/15 pb-3 mb-3">
+                <div class="flex items-center gap-3">
+                    <h2 class="text-lg font-extrabold text-amber-400">🎒 INVENTARIO & MODALITÀ</h2>
+                    <!-- Switch Creativa / Sopravvivenza -->
+                    <div class="flex bg-zinc-800 p-1 rounded-xl border border-white/10">
+                        <button id="tab-survival" class="px-3 py-1 rounded-lg text-xs font-bold bg-emerald-600 text-white transition">Sopravvivenza</button>
+                        <button id="tab-creative" class="px-3 py-1 rounded-lg text-xs font-bold text-gray-300 hover:text-white transition">Creativa (Illimitati)</button>
+                    </div>
+                </div>
+                <button id="btn-close-inv" class="bg-zinc-800 hover:bg-zinc-700 text-white px-3 py-1.5 rounded-xl text-sm font-bold">✕ Chiudi</button>
+            </div>
+
+            <div class="flex-1 grid grid-cols-1 md:grid-cols-2 gap-4 overflow-y-auto">
+                <!-- Colonna Sinistra: Risorse Disponibili / Catalogo Creativa -->
+                <div class="bg-zinc-900/90 p-3 rounded-2xl border border-white/10 flex flex-col">
+                    <div class="flex justify-between items-center mb-2">
+                        <span id="inv-source-title" class="text-xs font-bold uppercase text-gray-400">Zaino Sopravvivenza (Tocca per equipaggiare)</span>
+                        <button id="btn-craft-sword" class="bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold px-2.5 py-1 rounded-lg shadow">
+                            ⚒️ Crea Spada (2 Legno + 2 Pietra)
+                        </button>
+                    </div>
+                    <div id="ctrl-inv-grid" class="grid grid-cols-4 sm:grid-cols-5 gap-2 overflow-y-auto p-1">
+                        <!-- Oggetti popolati da JS -->
+                    </div>
+                </div>
+
+                <!-- Colonna Destra: Hotbar Attiva (8 Slot) & Info Oggetto -->
+                <div class="bg-zinc-900/90 p-3 rounded-2xl border border-white/10 flex flex-col justify-between">
+                    <div>
+                        <span class="text-xs font-bold uppercase text-gray-400 block mb-2">Barra Rapida Equipaggiata (8 Slot)</span>
+                        <div id="ctrl-inv-hotbar-slots" class="grid grid-cols-4 gap-2 mb-4">
+                            <!-- 8 Slot hotbar -->
+                        </div>
+                        <div class="bg-black/40 p-3 rounded-xl border border-white/5 text-xs text-gray-300">
+                            <p class="font-bold text-white mb-1" id="inv-detail-name">Seleziona un oggetto</p>
+                            <p id="inv-detail-desc" class="text-gray-400">Tocca un blocco o strumento a sinistra per inserirlo nello slot attivo della barra rapida.</p>
+                        </div>
+                    </div>
+
+                    <div class="flex justify-between items-center pt-3 border-t border-white/10 mt-2">
+                        <button id="btn-heal-creative" class="bg-rose-600/80 hover:bg-rose-500 text-white text-xs font-bold px-3 py-2 rounded-xl">
+                            ❤️ Ripristina Salute
+                        </button>
+                        <button id="btn-day-time" class="bg-amber-500/80 hover:bg-amber-400 text-black text-xs font-bold px-3 py-2 rounded-xl">
+                            ☀️ Imposta Giorno
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ========================================== -->
+        <!-- MODALE GUIDA COMANDI SMARTPHONE            -->
+        <!-- ========================================== -->
+        <div id="ctrl-help-modal" class="hidden fixed inset-0 bg-zinc-950/95 z-30 flex flex-col p-4 overflow-y-auto">
+            <div class="flex items-center justify-between border-b border-white/15 pb-3 mb-4">
+                <h2 class="text-lg font-extrabold text-sky-400">🎮 GUIDA AI COMANDI CONTROLLER</h2>
+                <button id="btn-close-help" class="bg-zinc-800 hover:bg-zinc-700 text-white px-3 py-1.5 rounded-xl text-sm font-bold">✕ Chiudi</button>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                <div class="bg-zinc-900 p-3.5 rounded-2xl border border-white/10">
+                    <div class="font-bold text-emerald-400 mb-1">🕹️ Stick Sinistro (Movimento)</div>
+                    <p class="text-xs text-gray-300">Trascina il pollice per camminare avanti, indietro e lateralmente. Spingi al massimo per correre.</p>
+                </div>
+                <div class="bg-zinc-900 p-3.5 rounded-2xl border border-white/10">
+                    <div class="font-bold text-sky-400 mb-1">👁️ Touchpad Destro (Visuale)</div>
+                    <p class="text-xs text-gray-300">Scorri il dito sul riquadro "Trascina Visuale" per guardarti intorno a 360° e mirare ai blocchi o ai mob.</p>
+                </div>
+                <div class="bg-zinc-900 p-3.5 rounded-2xl border border-white/10">
+                    <div class="font-bold text-red-400 mb-1">⛏️ Scava / Colpisci</div>
+                    <p class="text-xs text-gray-300">Distrugge il blocco inquadrato dal mirino (aggiungendolo all'inventario) oppure attacca i mob vicini.</p>
+                </div>
+                <div class="bg-zinc-900 p-3.5 rounded-2xl border border-white/10">
+                    <div class="font-bold text-emerald-400 mb-1">🧱 Piazza / Usa / Mangia</div>
+                    <p class="text-xs text-gray-300">Posiziona il blocco selezionato sulla faccia evidenziata. Se hai una Mela in mano, la mangi recuperando salute.</p>
+                </div>
+                <div class="bg-zinc-900 p-3.5 rounded-2xl border border-white/10">
+                    <div class="font-bold text-purple-400 mb-1">⬆️ Salta & 🪽 Volo</div>
+                    <p class="text-xs text-gray-300">Premi Salta per saltare gli ostacoli. In modalità Creativa, attiva <b>Volo</b> per librarti in aria.</p>
+                </div>
+                <div class="bg-zinc-900 p-3.5 rounded-2xl border border-white/10">
+                    <div class="font-bold text-amber-400 mb-1">🎒 Inventario & Modalità</div>
+                    <p class="text-xs text-gray-300">Passa istantaneamente tra <b>Sopravvivenza</b> e <b>Creativa</b>, equipaggia blocchi o crea spade.</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- ========================================== -->
+        <!-- MODALE CONFERMA USCITA PARTITA             -->
+        <!-- ========================================== -->
+        <div id="ctrl-exit-modal" class="hidden fixed inset-0 bg-black/85 backdrop-blur-sm z-40 flex items-center justify-center p-4">
+            <div class="bg-zinc-900 border border-white/20 rounded-2xl p-5 max-w-sm w-full text-center shadow-2xl">
+                <div class="text-3xl mb-2">🚪</div>
+                <h3 class="text-lg font-bold text-white mb-1">Uscire dalla partita?</h3>
+                <p class="text-xs text-gray-400 mb-5">Puoi mettere in pausa il gioco sul PC o disconnettere questo controller smartphone.</p>
+                <div class="flex flex-col gap-2">
+                    <button id="btn-confirm-pause-host" class="w-full bg-amber-600 hover:bg-amber-500 text-white font-bold py-2.5 rounded-xl text-sm">
+                        ⏸️ Metti in Pausa sul PC
+                    </button>
+                    <button id="btn-confirm-disconnect" class="w-full bg-red-600 hover:bg-red-500 text-white font-bold py-2.5 rounded-xl text-sm">
+                        🔌 Disconnetti Controller & Esci
+                    </button>
+                    <button id="btn-cancel-exit" class="w-full bg-zinc-800 hover:bg-zinc-700 text-gray-300 font-semibold py-2 rounded-xl text-xs mt-1">
+                        Annulla
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /**
+         * ============================================================================
+         * VOXELCRAFT P2P - ARCHITETTURA COMPLETA (HOST 3D + CONTROLLER SMARTPHONE)
+         * ============================================================================
+         */
+
+        // Rileva se la pagina è stata aperta come Controller tramite parametro URL ?controller=PEER_ID
+        const urlParams = new URLSearchParams(window.location.search);
+        const targetHostPeerId = urlParams.get('controller');
+        const isControllerMode = Boolean(targetHostPeerId);
+
+        // Catalogo Blocchi e Strumenti (Colori e Texture Originali ispirati ai sandbox voxel)
+        const ITEMS = {
+            grass:   { id: 'grass',   name: "Blocco d'Erba",    type: 'block', icon: '🟩', color: '#4d9e3a', topColor: '#5cb844', sideColor: '#7a5638', desc: 'Terreno erboso fertile.' },
+            dirt:    { id: 'dirt',    name: "Terra",            type: 'block', icon: '🟫', color: '#7a5638', desc: 'Terra compatta per costruzioni e giardini.' },
+            stone:   { id: 'stone',   name: "Pietra",           type: 'block', icon: '🪨', color: '#7d8287', desc: 'Roccia resistente estratta dal sottosuolo.' },
+            wood:    { id: 'wood',    name: "Tronco di Quercia",type: 'block', icon: '🪵', color: '#6b4c2e', topColor: '#9e7b56', desc: 'Legno grezzo utile per costruire e creare armi.' },
+            planks:  { id: 'planks',  name: "Assi di Legno",    type: 'block', icon: '🟨', color: '#b58952', desc: 'Legno lavorato perfetto per rifugi.' },
+            leaves:  { id: 'leaves',  name: "Foglie",           type: 'block', icon: '🌿', color: '#2d7a31', desc: 'Chioma degli alberi.' },
+            sand:    { id: 'sand',    name: "Sabbia",           type: 'block', icon: '🏖️', color: '#dfd39b', desc: 'Sabbia fine dorata.' },
+            brick:   { id: 'brick',   name: "Mattoni Rossi",    type: 'block', icon: '🧱', color: '#9c4338', desc: 'Mattoni cotti per strutture robuste.' },
+            glass:   { id: 'glass',   name: "Vetro Trasparente",type: 'block', icon: '🪟', color: '#bce6eb', transparent: true, desc: 'Lascia passare la luce.' },
+            gold:    { id: 'gold',    name: "Blocco d'Oro",     type: 'block', icon: '🪙', color: '#e6be32', desc: 'Blocco prezioso scintillante.' },
+            sword:   { id: 'sword',   name: "Spada d'Acciaio",  type: 'weapon',icon: '⚔️', damage: 8, desc: 'Infligge gravi danni ai mob ostili.' },
+            apple:   { id: 'apple',   name: "Mela Fresca",      type: 'food',  icon: '🍎', heal: 6, desc: 'Mangia per ripristinare salute e fame.' }
+        };
+
+        const ALL_ITEM_KEYS = Object.keys(ITEMS);
+
+        // ============================================================================
+        // SINTETIZZATORE AUDIO PROCEDURALE REALISTICO (TONE.JS - ZERO URL ESTERNI)
+        // ============================================================================
+        class SoundEngine {
+            constructor() {
+                this.initialized = false;
+            }
+
+            async init() {
+                if (this.initialized) return;
+                try {
+                    await Tone.start();
+                    // Rumore filtrato per passi, scavo terra/erba/pietra
+                    this.noiseSynth = new Tone.NoiseSynth({
+                        noise: { type: 'brown' },
+                        envelope: { attack: 0.005, decay: 0.12, sustain: 0, release: 0.05 }
+                    }).toDestination();
+                    this.noiseFilter = new Tone.Filter(800, 'bandpass').toDestination();
+                    this.noiseSynth.connect(this.noiseFilter);
+
+                    // Synth percussivo per piazzamento blocchi e colpi
+                    this.popSynth = new Tone.MembraneSynth({
+                        pitchDecay: 0.04,
+                        octaves: 3,
+                        envelope: { attack: 0.001, decay: 0.15, sustain: 0 }
+                    }).toDestination();
+                    this.popSynth.volume.value = -6;
+
+                    // Synth per attacco spada / danno mob
+                    this.hitSynth = new Tone.MetalSynth({
+                        frequency: 220,
+                        envelope: { attack: 0.001, decay: 0.1, release: 0.05 },
+                        harmonicity: 3.1,
+                        modulationIndex: 16,
+                        resonance: 2000,
+                        octaves: 1.5
+                    }).toDestination();
+                    this.hitSynth.volume.value = -10;
+
+                    this.initialized = true;
+                } catch (e) {
+                    console.warn("Audio init rimandato:", e);
+                }
+            }
+
+            playDig(blockType = 'dirt') {
+                if (!this.initialized) return;
+                const freq = blockType === 'stone' ? 1600 : (blockType === 'wood' ? 950 : 600);
+                this.noiseFilter.frequency.value = freq;
+                this.noiseSynth.triggerAttackRelease('16n');
+                this.popSynth.triggerAttackRelease(blockType === 'stone' ? 'C3' : 'G2', '32n');
+            }
+
+            playPlace(blockType = 'dirt') {
+                if (!this.initialized) return;
+                const note = blockType === 'stone' ? 'D3' : (blockType === 'wood' ? 'A2' : 'F2');
+                this.popSynth.triggerAttackRelease(note, '16n');
+            }
+
+            playStep() {
+                if (!this.initialized) return;
+                this.noiseFilter.frequency.value = 450 + Math.random() * 200;
+                this.noiseSynth.volume.value = -18;
+                this.noiseSynth.triggerAttackRelease('32n');
+                this.noiseSynth.volume.value = -6;
+            }
+
+            playAttack() {
+                if (!this.initialized) return;
+                this.hitSynth.triggerAttackRelease('16n');
+            }
+
+            playEat() {
+                if (!this.initialized) return;
+                this.noiseFilter.frequency.value = 1200;
+                this.noiseSynth.triggerAttackRelease('16n');
+                setTimeout(() => this.popSynth.triggerAttackRelease('E4', '32n'), 90);
+            }
+
+            playDamage() {
+                if (!this.initialized) return;
+                this.popSynth.triggerAttackRelease('C2', '8n');
+            }
+        }
+
+        const sfx = new SoundEngine();
+
+        // ============================================================================
+        // GENERATORE TEXTURE PROCEDURALI 16x16 PIXEL ART CON DETTAGLI REALISTICI
+        // ============================================================================
+        function createPixelTexture(baseHex, variance = 18, pattern = 'noise') {
+            const canvas = document.createElement('canvas');
+            canvas.width = 16;
+            canvas.height = 16;
+            const ctx = canvas.getContext('2d');
+
+            const baseColor = new THREE.Color(baseHex);
+            const rBase = Math.floor(baseColor.r * 255);
+            const gBase = Math.floor(baseColor.g * 255);
+            const bBase = Math.floor(baseColor.b * 255);
+
+            for (let y = 0; y < 16; y++) {
+                for (let x = 0; x < 16; x++) {
+                    let delta = (Math.random() - 0.5) * 2 * variance;
+
+                    if (pattern === 'bricks') {
+                        if (y % 4 === 0 || (x + (Math.floor(y / 4) % 2) * 4) % 8 === 0) {
+                            delta = -50;
+                        }
+                    } else if (pattern === 'planks') {
+                        if (y % 4 === 0) delta = -38;
+                        else delta += Math.sin(x * 0.9) * 12;
+                    } else if (pattern === 'wood_bark') {
+                        delta = Math.sin(x * 2.1 + Math.random() * 0.6) * variance;
+                    } else if (pattern === 'grass_side') {
+                        // Striscia erbosa frastagliata nella parte superiore del blocco d'erba
+                        const grassDepth = 3 + ((x * 7) % 3);
+                        if (y < grassDepth) {
+                            const gr = 92 + (Math.random() - 0.5) * 24;
+                            const gg = 184 + (Math.random() - 0.5) * 28;
+                            const gb = 68 + (Math.random() - 0.5) * 20;
+                            ctx.fillStyle = `rgb(${Math.round(gr)},${Math.round(gg)},${Math.round(gb)})`;
+                            ctx.fillRect(x, y, 1, 1);
+                            continue;
+                        }
+                    } else if (pattern === 'gold') {
+                        if (x === 0 || x === 15 || y === 0 || y === 15) delta = -35;
+                        else if ((x === 3 && y === 3) || (x === 4 && y === 3) || (x === 3 && y === 4)) delta = 55;
+                    } else if (pattern === 'glass') {
+                        const isBorder = x === 0 || x === 15 || y === 0 || y === 15 || (x === 3 && y === 3) || (x === 4 && y === 2);
+                        ctx.fillStyle = isBorder ? 'rgba(255,255,255,0.88)' : 'rgba(188,230,235,0.22)';
+                        ctx.fillRect(x, y, 1, 1);
+                        continue;
+                    }
+
+                    const r = Math.max(0, Math.min(255, Math.round(rBase + delta)));
+                    const g = Math.max(0, Math.min(255, Math.round(gBase + delta)));
+                    const b = Math.max(0, Math.min(255, Math.round(bBase + delta)));
+                    ctx.fillStyle = `rgb(${r},${g},${b})`;
+                    ctx.fillRect(x, y, 1, 1);
+                }
+            }
+
+            const texture = new THREE.CanvasTexture(canvas);
+            texture.magFilter = THREE.NearestFilter;
+            texture.minFilter = THREE.NearestFilter;
+            return texture;
+        }
+
+        // ============================================================================
+        // LOGICA MODALITÀ 1: HOST PC (MOTORE 3D INSTANCED HD, MONDO ESTESO, MOB, P2P)
+        // ============================================================================
+        if (!isControllerMode) {
+            const canvas = document.getElementById('game-canvas');
+            const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            renderer.toneMapping = THREE.ACESFilmicToneMapping;
+            renderer.toneMappingExposure = 1.08;
+
+            const scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x78b9ff);
+            // Nebbia lineare morbida solo all'orizzonte lontano per garantire altissima Render Distance
+            scene.fog = new THREE.Fog(0x78b9ff, 48, 125);
+
+            const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 220);
+
+            // Illuminazione Emisferica (Cielo + Rimbalzo Terreno) + Sole con Ombre Realistiche
+            const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x3f2e21, 0.72);
+            scene.add(hemiLight);
+
+            const sunLight = new THREE.DirectionalLight(0xfff5e0, 1.15);
+            sunLight.position.set(45, 75, 35);
+            sunLight.castShadow = true;
+            sunLight.shadow.mapSize.width = 2048;
+            sunLight.shadow.mapSize.height = 2048;
+            sunLight.shadow.camera.near = 1;
+            sunLight.shadow.camera.far = 180;
+            const dShadow = 58;
+            sunLight.shadow.camera.left = -dShadow;
+            sunLight.shadow.camera.right = dShadow;
+            sunLight.shadow.camera.top = dShadow;
+            sunLight.shadow.camera.bottom = -dShadow;
+            sunLight.shadow.bias = -0.0005;
+            scene.add(sunLight);
+
+            // Nuvole Volumetriche Voxel nel Cielo
+            const cloudGroup = new THREE.Group();
+            const cloudMat = new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 });
+            for (let c = 0; c < 28; c++) {
+                const cw = 6 + Math.random() * 12;
+                const cd = 5 + Math.random() * 10;
+                const cloudMesh = new THREE.Mesh(new THREE.BoxGeometry(cw, 1.4, cd), cloudMat);
+                cloudMesh.position.set(
+                    (Math.random() - 0.5) * 180,
+                    26 + Math.random() * 8,
+                    (Math.random() - 0.5) * 180
+                );
+                cloudGroup.add(cloudMesh);
+            }
+            scene.add(cloudGroup);
+
+            // Wireframe Evidenziatore Blocco Mirato (Selection Box)
+            const highlightBox = new THREE.LineSegments(
+                new THREE.EdgesGeometry(new THREE.BoxGeometry(1.015, 1.015, 1.015)),
+                new THREE.LineBasicMaterial({ color: 0x111111, linewidth: 2 })
+            );
+            highlightBox.visible = false;
+            scene.add(highlightBox);
+
+            // Sistema Particelle Scavo Blocchi
+            const particles = [];
+            const particleGeo = new THREE.BoxGeometry(0.16, 0.16, 0.16);
+            function spawnBreakParticles(x, y, z, colorHex) {
+                const mat = new THREE.MeshLambertMaterial({ color: colorHex });
+                for (let i = 0; i < 12; i++) {
+                    const p = new THREE.Mesh(particleGeo, mat);
+                    p.position.set(
+                        x + (Math.random() - 0.5) * 0.7,
+                        y + (Math.random() - 0.5) * 0.7,
+                        z + (Math.random() - 0.5) * 0.7
+                    );
+                    scene.add(p);
+                    particles.push({
+                        mesh: p,
+                        vel: new THREE.Vector3((Math.random() - 0.5) * 4, Math.random() * 3.5 + 1, (Math.random() - 0.5) * 4),
+                        life: 0.45 + Math.random() * 0.25
+                    });
+                }
+            }
+
+            // Materiali Voxel con Texture Procedurali e Bordi Erba Realistici
+            const grassSideTex = createPixelTexture('#7a5638', 18, 'grass_side');
+            const materials = {
+                grass: [
+                    new THREE.MeshLambertMaterial({ map: grassSideTex }),
+                    new THREE.MeshLambertMaterial({ map: grassSideTex }),
+                    new THREE.MeshLambertMaterial({ map: createPixelTexture('#5cb844', 22) }),
+                    new THREE.MeshLambertMaterial({ map: createPixelTexture('#7a5638', 18) }),
+                    new THREE.MeshLambertMaterial({ map: grassSideTex }),
+                    new THREE.MeshLambertMaterial({ map: grassSideTex })
+                ],
+                dirt: new THREE.MeshLambertMaterial({ map: createPixelTexture('#7a5638', 20) }),
+                stone: new THREE.MeshLambertMaterial({ map: createPixelTexture('#7d8287', 24) }),
+                wood: new THREE.MeshLambertMaterial({ map: createPixelTexture('#6b4c2e', 20, 'wood_bark') }),
+                planks: new THREE.MeshLambertMaterial({ map: createPixelTexture('#b58952', 16, 'planks') }),
+                leaves: new THREE.MeshLambertMaterial({ map: createPixelTexture('#2d7a31', 26) }),
+                sand: new THREE.MeshLambertMaterial({ map: createPixelTexture('#dfd39b', 14) }),
+                brick: new THREE.MeshLambertMaterial({ map: createPixelTexture('#9c4338', 18, 'bricks') }),
+                glass: new THREE.MeshLambertMaterial({ map: createPixelTexture('#bce6eb', 10, 'glass'), transparent: true, opacity: 0.75 }),
+                gold: new THREE.MeshLambertMaterial({ map: createPixelTexture('#e6be32', 20, 'gold') })
+            };
+
+            const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+
+            // ========================================================================
+            // MOTORE INSTANCED MESH (RENDER DISTANCE MASSIVA A 60 FPS)
+            // ========================================================================
+            const worldBlocks = new Map(); // "x,y,z" -> type
+            const instancedMeshes = {};
+            const blockTypesList = Object.keys(materials);
+            const MAX_INSTANCES = 35000;
+            const dummyMatrix = new THREE.Matrix4();
+            let needsRebuildInstances = false;
+
+            blockTypesList.forEach(type => {
+                const im = new THREE.InstancedMesh(boxGeo, materials[type], MAX_INSTANCES);
+                im.castShadow = (type !== 'glass');
+                im.receiveShadow = true;
+                im.count = 0;
+                scene.add(im);
+                instancedMeshes[type] = im;
+            });
+
+            function keyFor(x, y, z) {
+                return `${Math.round(x)},${Math.round(y)},${Math.round(z)}`;
+            }
+
+            function hasBlockAt(x, y, z) {
+                return worldBlocks.has(keyFor(x, y, z));
+            }
+
+            // Controlla se un blocco ha almeno una faccia esposta all'aria (Face Culling)
+            function isBlockVisible(x, y, z) {
+                return !(
+                    hasBlockAt(x + 1, y, z) &&
+                    hasBlockAt(x - 1, y, z) &&
+                    hasBlockAt(x, y + 1, z) &&
+                    hasBlockAt(x, y - 1, z) &&
+                    hasBlockAt(x, y, z + 1) &&
+                    hasBlockAt(x, y, z - 1)
+                );
+            }
+
+            function rebuildInstancedWorld() {
+                const counts = {};
+                blockTypesList.forEach(t => counts[t] = 0);
+
+                for (const [k, type] of worldBlocks.entries()) {
+                    const parts = k.split(',');
+                    const x = +parts[0], y = +parts[1], z = +parts[2];
+
+                    // Ottimizzazione: renderizza solo i blocchi visibili in superficie o vicini al vetro
+                    if (type !== 'glass' && !isBlockVisible(x, y, z)) continue;
+
+                    const im = instancedMeshes[type];
+                    const idx = counts[type];
+                    if (im && idx < MAX_INSTANCES) {
+                        dummyMatrix.makeTranslation(x, y, z);
+                        im.setMatrixAt(idx, dummyMatrix);
+                        counts[type]++;
+                    }
+                }
+
+                blockTypesList.forEach(t => {
+                    instancedMeshes[t].count = counts[t];
+                    instancedMeshes[t].instanceMatrix.needsUpdate = true;
+                });
+                needsRebuildInstances = false;
+            }
+
+            function addBlock(x, y, z, type, immediateRebuild = true) {
+                const rx = Math.round(x), ry = Math.round(y), rz = Math.round(z);
+                const k = keyFor(rx, ry, rz);
+                if (worldBlocks.has(k) || !materials[type]) return;
+                worldBlocks.set(k, type);
+                if (immediateRebuild) rebuildInstancedWorld();
+                else needsRebuildInstances = true;
+            }
+
+            function removeBlock(x, y, z) {
+                const rx = Math.round(x), ry = Math.round(y), rz = Math.round(z);
+                const k = keyFor(rx, ry, rz);
+                const type = worldBlocks.get(k);
+                if (!type) return null;
+                worldBlocks.delete(k);
+                rebuildInstancedWorld();
+                return type;
+            }
+
+            // Generazione Mondo Procedurale Esteso (96x96 blocchi -> Render Distance 4x superiore!)
+            function generateWorld() {
+                worldBlocks.clear();
+
+                const size = 48; // Raggio 48 -> Mondo 96x96 blocchi fluidissimo!
+                for (let x = -size; x <= size; x++) {
+                    for (let z = -size; z <= size; z++) {
+                        // Terreno multi-ottava con colline, pianure e valli sabbiose
+                        const height = Math.floor(
+                            Math.sin(x * 0.09) * 3.5 +
+                            Math.cos(z * 0.09) * 3.5 +
+                            Math.sin((x + z) * 0.05) * 2.5 +
+                            Math.cos((x - z) * 0.14) * 1.2
+                        ) + 4;
+
+                        for (let y = 0; y <= height; y++) {
+                            let type = 'stone';
+                            if (y === height) {
+                                type = height <= 2 ? 'sand' : 'grass';
+                            } else if (y >= height - 2) {
+                                type = height <= 2 ? 'sand' : 'dirt';
+                            }
+                            addBlock(x, y, z, type, false);
+                        }
+
+                        // Foreste di querce sulle colline erbose
+                        if (height > 3 && Math.abs(x) < size - 4 && Math.abs(z) < size - 4 && Math.random() < 0.022) {
+                            const trunkH = 3 + Math.floor(Math.random() * 2);
+                            for (let ty = 1; ty <= trunkH; ty++) {
+                                addBlock(x, height + ty, z, 'wood', false);
+                            }
+                            for (let lx = -2; lx <= 2; lx++) {
+                                for (let lz = -2; lz <= 2; lz++) {
+                                    for (let ly = trunkH; ly <= trunkH + 2; ly++) {
+                                        if (Math.abs(lx) + Math.abs(lz) + (ly - trunkH) <= 3) {
+                                            addBlock(x + lx, height + ly, z + lz, 'leaves', false);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                rebuildInstancedWorld();
+            }
+
+            // Raycasting Voxel DDA Veloce (Precisione perfetta su tutti i 35.000 blocchi)
+            function raycastVoxel(origin, dir, maxDist = 7.0) {
+                let x = Math.round(origin.x);
+                let y = Math.round(origin.y);
+                let z = Math.round(origin.z);
+
+                const stepX = dir.x >= 0 ? 1 : -1;
+                const stepY = dir.y >= 0 ? 1 : -1;
+                const stepZ = dir.z >= 0 ? 1 : -1;
+
+                const tDeltaX = dir.x !== 0 ? Math.abs(1 / dir.x) : 1e6;
+                const tDeltaY = dir.y !== 0 ? Math.abs(1 / dir.y) : 1e6;
+                const tDeltaZ = dir.z !== 0 ? Math.abs(1 / dir.z) : 1e6;
+
+                let tMaxX = dir.x !== 0 ? ((x + stepX * 0.5 - origin.x) / dir.x) : 1e6;
+                let tMaxY = dir.y !== 0 ? ((y + stepY * 0.5 - origin.y) / dir.y) : 1e6;
+                let tMaxZ = dir.z !== 0 ? ((z + stepZ * 0.5 - origin.z) / dir.z) : 1e6;
+
+                let normal = new THREE.Vector3(0, 0, 0);
+                let dist = 0;
+
+                while (dist <= maxDist) {
+                    const type = worldBlocks.get(keyFor(x, y, z));
+                    if (type) {
+                        return { x, y, z, type, normal };
+                    }
+                    if (tMaxX < tMaxY) {
+                        if (tMaxX < tMaxZ) {
+                            dist = tMaxX;
+                            x += stepX;
+                            tMaxX += tDeltaX;
+                            normal.set(-stepX, 0, 0);
+                        } else {
+                            dist = tMaxZ;
+                            z += stepZ;
+                            tMaxZ += tDeltaZ;
+                            normal.set(0, 0, -stepZ);
+                        }
+                    } else {
+                        if (tMaxY < tMaxZ) {
+                            dist = tMaxY;
+                            y += stepY;
+                            tMaxY += tDeltaY;
+                            normal.set(0, -stepY, 0);
+                        } else {
+                            dist = tMaxZ;
+                            z += stepZ;
+                            tMaxZ += tDeltaZ;
+                            normal.set(0, 0, -stepZ);
+                        }
+                    }
+                }
+                return null;
+            }
+
+            // ========================================================================
+            // SISTEMA MOB (CREATURE OSTILI NOTTURNE E PASSIVE DIURNE)
+            // ========================================================================
+            const mobs = [];
+
+            function spawnMob(hostile = true) {
+                const group = new THREE.Group();
+                const bodyColor = hostile ? 0x2e7d32 : 0xf48fb1;
+                const headColor = hostile ? 0x388e3c : 0xf8bbd0;
+
+                const body = new THREE.Mesh(
+                    new THREE.BoxGeometry(0.7, 0.9, 0.45),
+                    new THREE.MeshLambertMaterial({ color: bodyColor })
+                );
+                body.position.y = 0.75;
+                group.add(body);
+
+                const head = new THREE.Mesh(
+                    new THREE.BoxGeometry(0.55, 0.55, 0.55),
+                    new THREE.MeshLambertMaterial({ color: headColor })
+                );
+                head.position.y = 1.48;
+                group.add(head);
+
+                const eyeMat = new THREE.MeshBasicMaterial({ color: hostile ? 0xff1744 : 0x111111 });
+                const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.05), eyeMat);
+                eyeL.position.set(-0.14, 1.5, 0.28);
+                const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.05), eyeMat);
+                eyeR.position.set(0.14, 1.5, 0.28);
+                group.add(eyeL, eyeR);
+
+                const angle = Math.random() * Math.PI * 2;
+                const dist = 12 + Math.random() * 14;
+                const sx = Math.round(Math.cos(angle) * dist);
+                const sz = Math.round(Math.sin(angle) * dist);
+                group.position.set(sx, 12, sz);
+
+                group.userData = { isMob: true };
+                scene.add(group);
+
+                mobs.push({
+                    mesh: group,
+                    hostile,
+                    hp: hostile ? 12 : 8,
+                    vy: 0,
+                    wanderDir: Math.random() * Math.PI * 2,
+                    attackCooldown: 0
+                });
+            }
+
+            // ========================================================================
+            // STATO GIOCATORE, INVENTARIO E FISICA
+            // ========================================================================
+            const player = {
+                pos: new THREE.Vector3(0, 12, 0),
+                vel: new THREE.Vector3(0, 0, 0),
+                yaw: 0,
+                pitch: 0,
+                onGround: false,
+                flying: false,
+                health: 20,
+                maxHealth: 20,
+                mode: 'survival',
+                selectedSlot: 0,
+                hotbar: ['grass', 'dirt', 'stone', 'wood', 'planks', 'sword', 'apple', 'glass'],
+                inventory: {
+                    grass: 24, dirt: 16, stone: 12, wood: 8, planks: 16,
+                    leaves: 10, sand: 10, brick: 8, glass: 8, gold: 4,
+                    sword: 1, apple: 5
+                }
+            };
+
+            let worldTime = 0.25;
+            let isPaused = true;
+            let activePeerConn = null;
+
+            function showHostToast(msg) {
+                const t = document.getElementById('host-toast');
+                t.textContent = msg;
+                t.classList.remove('opacity-0');
+                clearTimeout(t._timer);
+                t._timer = setTimeout(() => t.classList.add('opacity-0'), 2400);
+            }
+
+            function syncControllerState() {
+                if (activePeerConn && activePeerConn.open) {
+                    activePeerConn.send({
+                        type: 'state_sync',
+                        state: {
+                            mode: player.mode,
+                            health: player.health,
+                            selectedSlot: player.selectedSlot,
+                            hotbar: player.hotbar,
+                            inventory: player.inventory
+                        }
+                    });
+                }
+            }
+
+            function updateHostHUD() {
+                const heartsCount = Math.max(0, Math.ceil(player.health / 2));
+                document.getElementById('health-bar').textContent = '❤️'.repeat(heartsCount) + '🖤'.repeat(10 - heartsCount);
+
+                const badge = document.getElementById('mode-badge');
+                badge.textContent = player.mode === 'creative' ? (player.flying ? 'CREATIVA (VOLO)' : 'CREATIVA') : 'SOPRAVVIVENZA';
+                badge.className = player.mode === 'creative'
+                    ? 'text-xs font-bold px-2 py-0.5 rounded bg-amber-500 text-black'
+                    : 'text-xs font-bold px-2 py-0.5 rounded bg-emerald-600/80 text-white';
+
+                const hotbarEl = document.getElementById('host-hotbar');
+                hotbarEl.innerHTML = '';
+                player.hotbar.forEach((itemKey, idx) => {
+                    const item = ITEMS[itemKey] || ITEMS.grass;
+                    const count = player.mode === 'creative' ? '∞' : (player.inventory[itemKey] || 0);
+                    const slotDiv = document.createElement('div');
+                    slotDiv.className = `slot rounded-xl flex flex-col items-center justify-center cursor-pointer ${idx === player.selectedSlot ? 'active' : ''}`;
+                    slotDiv.innerHTML = `
+                        <span class="absolute top-0.5 left-1.5 text-[10px] text-gray-400 font-bold">${idx + 1}</span>
+                        <span class="text-2xl leading-none">${item.icon}</span>
+                        <span class="text-[11px] font-bold text-white leading-none mt-0.5">${count}</span>
+                    `;
+                    slotDiv.onclick = () => {
+                        player.selectedSlot = idx;
+                        updateHostHUD();
+                        syncControllerState();
+                    };
+                    hotbarEl.appendChild(slotDiv);
+                });
+
+                const currentItem = ITEMS[player.hotbar[player.selectedSlot]];
+                document.getElementById('selected-item-name').textContent = currentItem ? currentItem.name : '';
+            }
+
+            const raycaster = new THREE.Raycaster();
+            raycaster.far = 6.8;
+
+            function performPrimaryAction() {
+                sfx.init();
+                raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+
+                const mobMeshes = mobs.map(m => m.mesh);
+                const mobHits = raycaster.intersectObjects(mobMeshes, true);
+                if (mobHits.length > 0) {
+                    let hitGroup = mobHits[0].object;
+                    while (hitGroup.parent && !hitGroup.userData.isMob) hitGroup = hitGroup.parent;
+                    const mobObj = mobs.find(m => m.mesh === hitGroup);
+                    if (mobObj) {
+                        const heldItem = ITEMS[player.hotbar[player.selectedSlot]];
+                        const dmg = (heldItem && heldItem.damage) ? heldItem.damage : 3;
+                        mobObj.hp -= dmg;
+                        sfx.playAttack();
+                        spawnBreakParticles(mobObj.mesh.position.x, mobObj.mesh.position.y + 1, mobObj.mesh.position.z, '#dc2626');
+
+                        const push = new THREE.Vector3().subVectors(mobObj.mesh.position, player.pos).normalize();
+                        mobObj.mesh.position.addScaledVector(push, 0.85);
+
+                        if (mobObj.hp <= 0) {
+                            scene.remove(mobObj.mesh);
+                            mobs.splice(mobs.indexOf(mobObj), 1);
+                            player.inventory.apple = (player.inventory.apple || 0) + 1;
+                            player.inventory.gold = (player.inventory.gold || 0) + 1;
+                            showHostToast("Mob sconfitto! +1 Mela, +1 Oro");
+                            updateHostHUD();
+                            syncControllerState();
+                        }
+                        return;
+                    }
+                }
+
+                const camDir = new THREE.Vector3();
+                camera.getWorldDirection(camDir);
+                const hit = raycastVoxel(camera.position, camDir, 6.8);
+                if (hit) {
+                    if (hit.y === 0) return;
+                    const removed = removeBlock(hit.x, hit.y, hit.z);
+                    if (removed) {
+                        sfx.playDig(removed);
+                        const itemInfo = ITEMS[removed];
+                        spawnBreakParticles(hit.x, hit.y, hit.z, itemInfo ? itemInfo.color : '#888888');
+                        if (player.mode === 'survival') {
+                            player.inventory[removed] = (player.inventory[removed] || 0) + 1;
+                        }
+                        updateHostHUD();
+                        syncControllerState();
+                    }
+                }
+            }
+
+            function performSecondaryAction() {
+                sfx.init();
+                const heldKey = player.hotbar[player.selectedSlot];
+                const heldItem = ITEMS[heldKey];
+                if (!heldItem) return;
+
+                if (heldItem.type === 'food') {
+                    if (player.mode === 'creative' || (player.inventory[heldKey] || 0) > 0) {
+                        if (player.health < player.maxHealth) {
+                            player.health = Math.min(player.maxHealth, player.health + heldItem.heal);
+                            if (player.mode === 'survival') player.inventory[heldKey]--;
+                            sfx.playEat();
+                            showHostToast("Hai mangiato una Mela! +Salute");
+                            updateHostHUD();
+                            syncControllerState();
+                        }
+                    }
+                    return;
+                }
+
+                if (heldItem.type === 'block') {
+                    if (player.mode === 'survival' && (player.inventory[heldKey] || 0) <= 0) {
+                        showHostToast("Blocco esaurito! Scava o passa a Creativa.");
+                        return;
+                    }
+
+                    const camDir = new THREE.Vector3();
+                    camera.getWorldDirection(camDir);
+                    const hit = raycastVoxel(camera.position, camDir, 6.8);
+                    if (hit) {
+                        const nx = hit.x + hit.normal.x;
+                        const ny = hit.y + hit.normal.y;
+                        const nz = hit.z + hit.normal.z;
+
+                        const distToPlayer = Math.hypot(nx - player.pos.x, nz - player.pos.z);
+                        if (distToPlayer < 0.65 && Math.abs(ny - (player.pos.y - 0.8)) < 1.2) return;
+
+                        addBlock(nx, ny, nz, heldKey, true);
+                        sfx.playPlace(heldKey);
+                        if (player.mode === 'survival') {
+                            player.inventory[heldKey]--;
+                        }
+                        updateHostHUD();
+                        syncControllerState();
+                    }
+                }
+            }
+
+            // ========================================================================
+            // SERVER P2P HOST & GENERAZIONE QR CODE (SCHERMATA PRINCIPALE + HUD)
+            // ========================================================================
+            const qrContainerMain = document.getElementById('qrcode-main');
+            const qrContainerHud = document.getElementById('qrcode-hud');
+            const p2pStatusText = document.getElementById('p2p-status-text');
+
+            function initHostP2P() {
+                const peer = new Peer();
+                peer.on('open', (id) => {
+                    const baseUrl = window.location.href.split('?')[0];
+                    const controllerUrl = `${baseUrl}?controller=${id}`;
+
+                    qrContainerMain.innerHTML = '';
+                    new QRCode(qrContainerMain, {
+                        text: controllerUrl,
+                        width: 185,
+                        height: 185,
+                        colorDark: '#09090b',
+                        colorLight: '#ffffff',
+                        correctLevel: QRCode.CorrectLevel.M
+                    });
+
+                    qrContainerHud.innerHTML = '';
+                    new QRCode(qrContainerHud, {
+                        text: controllerUrl,
+                        width: 165,
+                        height: 165,
+                        colorDark: '#09090b',
+                        colorLight: '#ffffff',
+                        correctLevel: QRCode.CorrectLevel.M
+                    });
+
+                    document.querySelectorAll('.peer-id-label').forEach(el => {
+                        el.textContent = `ID Stanza P2P: ${id}`;
+                    });
+                });
+
+                peer.on('connection', (conn) => {
+                    activePeerConn = conn;
+                    p2pStatusText.textContent = 'Smartphone Connesso!';
+                    const mainStatus = document.getElementById('main-qr-status');
+                    if (mainStatus) {
+                        mainStatus.innerHTML = `<span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span><span class="text-emerald-400 font-bold">Smartphone Collegato!</span>`;
+                    }
+                    showHostToast("📱 Controller Smartphone connesso!");
+
+                    conn.on('open', () => syncControllerState());
+
+                    conn.on('data', (msg) => {
+                        if (msg.type === 'request_sync') {
+                            syncControllerState();
+                        } else if (msg.type === 'move') {
+                            remoteMove.x = msg.x;
+                            remoteMove.y = msg.y;
+                        } else if (msg.type === 'look') {
+                            player.yaw -= msg.dx * 0.0065;
+                            player.pitch = Math.max(-Math.PI / 2.1, Math.min(Math.PI / 2.1, player.pitch - msg.dy * 0.0065));
+                        } else if (msg.type === 'action') {
+                            if (msg.action === 'attack') performPrimaryAction();
+                            if (msg.action === 'place') performSecondaryAction();
+                            if (msg.action === 'jump') triggerJump();
+                            if (msg.action === 'toggle_fly') {
+                                if (player.mode === 'creative') {
+                                    player.flying = !player.flying;
+                                    player.vel.y = 0;
+                                    updateHostHUD();
+                                } else {
+                                    showHostToast("Il volo è disponibile in modalità Creativa!");
+                                }
+                            }
+                        } else if (msg.type === 'select_slot') {
+                            player.selectedSlot = msg.slot;
+                            updateHostHUD();
+                        } else if (msg.type === 'equip_item') {
+                            player.hotbar[msg.slot] = msg.itemKey;
+                            updateHostHUD();
+                            syncControllerState();
+                        } else if (msg.type === 'set_mode') {
+                            player.mode = msg.mode;
+                            if (player.mode === 'survival') player.flying = false;
+                            showHostToast(`Modalità: ${player.mode.toUpperCase()}`);
+                            updateHostHUD();
+                            syncControllerState();
+                        } else if (msg.type === 'craft_sword') {
+                            if (player.mode === 'creative' || ((player.inventory.wood || 0) >= 2 && (player.inventory.stone || 0) >= 2)) {
+                                if (player.mode === 'survival') {
+                                    player.inventory.wood -= 2;
+                                    player.inventory.stone -= 2;
+                                }
+                                player.inventory.sword = (player.inventory.sword || 0) + 1;
+                                player.hotbar[player.selectedSlot] = 'sword';
+                                sfx.playPlace('stone');
+                                showHostToast("⚔️ Spada d'Acciaio creata!");
+                                updateHostHUD();
+                                syncControllerState();
+                            }
+                        } else if (msg.type === 'cheat_heal') {
+                            player.health = player.maxHealth;
+                            updateHostHUD();
+                            syncControllerState();
+                        } else if (msg.type === 'cheat_day') {
+                            worldTime = 0.25;
+                            showHostToast("☀️ Impostato Giorno!");
+                        } else if (msg.type === 'exit_game') {
+                            if (msg.action === 'pause') {
+                                isPaused = true;
+                                document.exitPointerLock?.();
+                                document.getElementById('start-overlay').classList.remove('hidden');
+                            } else if (msg.action === 'disconnect') {
+                                p2pStatusText.textContent = 'Collega Smartphone (QR)';
+                                showHostToast("📱 Smartphone disconnesso");
+                                activePeerConn = null;
+                            }
+                        }
+                    });
+
+                    conn.on('close', () => {
+                        p2pStatusText.textContent = 'Collega Smartphone (QR)';
+                        const mainStatus = document.getElementById('main-qr-status');
+                        if (mainStatus) {
+                            mainStatus.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span><span>In attesa dello smartphone...</span>`;
+                        }
+                        activePeerConn = null;
+                    });
+                });
+            }
+
+            // Controlli Tastiera & Mouse PC
+            const keys = {};
+            const remoteMove = { x: 0, y: 0 };
+
+            window.addEventListener('keydown', (e) => {
+                keys[e.code] = true;
+                if (e.code >= 'Digit1' && e.code <= 'Digit8') {
+                    player.selectedSlot = parseInt(e.code.replace('Digit', '')) - 1;
+                    updateHostHUD();
+                    syncControllerState();
+                } else if (e.code === 'KeyM') {
+                    player.mode = player.mode === 'survival' ? 'creative' : 'survival';
+                    if (player.mode === 'survival') player.flying = false;
+                    showHostToast(`Modalità: ${player.mode.toUpperCase()}`);
+                    updateHostHUD();
+                    syncControllerState();
+                } else if (e.code === 'KeyF' && player.mode === 'creative') {
+                    player.flying = !player.flying;
+                    player.vel.y = 0;
+                    updateHostHUD();
+                } else if (e.code === 'Space') {
+                    triggerJump();
+                }
+            });
+            window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+            window.addEventListener('wheel', (e) => {
+                if (isPaused) return;
+                player.selectedSlot = (player.selectedSlot + (e.deltaY > 0 ? 1 : 7)) % 8;
+                updateHostHUD();
+                syncControllerState();
+            });
+
+            window.addEventListener('mousemove', (e) => {
+                if (document.pointerLockElement === canvas) {
+                    player.yaw -= e.movementX * 0.0024;
+                    player.pitch = Math.max(-Math.PI / 2.1, Math.min(Math.PI / 2.1, player.pitch - e.movementY * 0.0024));
+                }
+            });
+
+            canvas.addEventListener('mousedown', (e) => {
+                if (document.pointerLockElement !== canvas) {
+                    canvas.requestPointerLock?.();
+                    return;
+                }
+                if (e.button === 0) performPrimaryAction();
+                if (e.button === 2) performSecondaryAction();
+            });
+            window.addEventListener('contextmenu', (e) => e.preventDefault());
+
+            function triggerJump() {
+                if (player.flying) {
+                    player.vel.y = 6.5;
+                } else if (player.onGround) {
+                    player.vel.y = 7.6;
+                    player.onGround = false;
+                }
+            }
+
+            // UI Buttons Host
+            document.getElementById('play-btn').onclick = () => {
+                sfx.init();
+                isPaused = false;
+                document.getElementById('start-overlay').classList.add('hidden');
+                canvas.requestPointerLock?.();
+            };
+
+            document.getElementById('reset-world-btn').onclick = () => {
+                generateWorld();
+                player.pos.set(0, 12, 0);
+                player.health = 20;
+                updateHostHUD();
+                showHostToast("🌍 Nuovo mondo rigenerato!");
+            };
+
+            document.getElementById('switch-mode-host-btn').onclick = () => {
+                player.mode = player.mode === 'survival' ? 'creative' : 'survival';
+                if (player.mode === 'survival') player.flying = false;
+                updateHostHUD();
+                syncControllerState();
+            };
+
+            document.getElementById('toggle-qr-btn').onclick = () => {
+                document.getElementById('qr-modal').classList.toggle('hidden');
+            };
+            document.getElementById('close-qr-btn').onclick = () => {
+                document.getElementById('qr-modal').classList.add('hidden');
+            };
+
+            document.addEventListener('pointerlockchange', () => {
+                if (document.pointerLockElement !== canvas && !activePeerConn) {
+                    isPaused = true;
+                    document.getElementById('start-overlay').classList.remove('hidden');
+                }
+            });
+
+            // Collisione AABB semplice con i blocchi del mondo
+            function collidesWithWorld(pos) {
+                const r = 0.3;
+                const heights = [0.1, 0.9, 1.6];
+                for (let h of heights) {
+                    const py = Math.round(pos.y - 1.65 + h);
+                    if (
+                        hasBlockAt(pos.x - r, py, pos.z - r) ||
+                        hasBlockAt(pos.x + r, py, pos.z - r) ||
+                        hasBlockAt(pos.x - r, py, pos.z + r) ||
+                        hasBlockAt(pos.x + r, py, pos.z + r)
+                    ) return true;
+                }
+                return false;
+            }
+
+            // ========================================================================
+            // LOOP DI SIMULAZIONE E RENDERING 60 FPS
+            // ========================================================================
+            let lastTime = performance.now();
+            let stepTimer = 0;
+
+            function animate(now) {
+                requestAnimationFrame(animate);
+                const dt = Math.min(0.05, (now - lastTime) / 1000);
+                lastTime = now;
+
+                cloudGroup.children.forEach(c => {
+                    c.position.x += dt * 0.65;
+                    if (c.position.x > 95) c.position.x = -95;
+                });
+
+                for (let i = particles.length - 1; i >= 0; i--) {
+                    const p = particles[i];
+                    p.life -= dt;
+                    p.vel.y -= 14 * dt;
+                    p.mesh.position.addScaledVector(p.vel, dt);
+                    p.mesh.scale.setScalar(Math.max(0.01, p.life * 1.8));
+                    if (p.life <= 0) {
+                        scene.remove(p.mesh);
+                        particles.splice(i, 1);
+                    }
+                }
+
+                const activeControl = !isPaused || (activePeerConn && activePeerConn.open);
+
+                if (activeControl) {
+                    worldTime = (worldTime + dt * 0.004) % 1;
+                    const sunAngle = worldTime * Math.PI * 2;
+                    const dayFactor = Math.max(0.14, Math.sin(sunAngle) * 0.5 + 0.5);
+                    const isNight = Math.sin(sunAngle) < -0.15;
+
+                    const skyColor = new THREE.Color().setHSL(0.58, 0.65, 0.14 + dayFactor * 0.52);
+                    scene.background = skyColor;
+                    scene.fog.color = skyColor;
+                    hemiLight.intensity = 0.28 + dayFactor * 0.6;
+                    sunLight.intensity = dayFactor * 1.15;
+                    sunLight.position.set(
+                        player.pos.x + Math.cos(sunAngle) * 50,
+                        Math.max(15, Math.sin(sunAngle) * 70),
+                        player.pos.z + 30
+                    );
+                    sunLight.target.position.copy(player.pos);
+                    sunLight.target.updateMatrixWorld();
+
+                    const hours = Math.floor(worldTime * 24);
+                    const mins = Math.floor((worldTime * 24 - hours) * 60);
+                    document.getElementById('time-display').textContent = `${isNight ? '🌙' : '☀️'} ${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+
+                    const forwardInput = (keys['KeyW'] ? 1 : 0) - (keys['KeyS'] ? 1 : 0) - remoteMove.y;
+                    const rightInput = (keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0) + remoteMove.x;
+
+                    const sinY = Math.sin(player.yaw);
+                    const cosY = Math.cos(player.yaw);
+                    const moveSpeed = player.flying ? 10.5 : 5.8;
+
+                    const wishX = (-sinY * forwardInput + cosY * rightInput) * moveSpeed;
+                    const wishZ = (-cosY * forwardInput - sinY * rightInput) * moveSpeed;
+
+                    const nextX = player.pos.clone();
+                    nextX.x += wishX * dt;
+                    if (!collidesWithWorld(nextX)) player.pos.x = nextX.x;
+
+                    const nextZ = player.pos.clone();
+                    nextZ.z += wishZ * dt;
+                    if (!collidesWithWorld(nextZ)) player.pos.z = nextZ.z;
+
+                    if (player.onGround && Math.hypot(wishX, wishZ) > 0.5) {
+                        stepTimer += dt;
+                        if (stepTimer > 0.36) {
+                            sfx.playStep();
+                            stepTimer = 0;
+                        }
+                    }
+
+                    if (player.flying) {
+                        if (keys['Space']) player.vel.y = 6.5;
+                        else if (keys['ShiftLeft']) player.vel.y = -6.5;
+                        else player.vel.y *= 0.85;
+                    } else {
+                        player.vel.y -= 20 * dt;
+                    }
+
+                    const nextY = player.pos.clone();
+                    nextY.y += player.vel.y * dt;
+                    if (collidesWithWorld(nextY)) {
+                        if (player.vel.y < 0) player.onGround = true;
+                        player.vel.y = 0;
+                    } else {
+                        player.pos.y = nextY.y;
+                        player.onGround = false;
+                    }
+
+                    if (player.pos.y < -10) {
+                        player.pos.set(0, 14, 0);
+                        player.vel.set(0, 0, 0);
+                    }
+
+                    camera.position.copy(player.pos);
+                    const euler = new THREE.Euler(player.pitch, player.yaw, 0, 'YXZ');
+                    camera.quaternion.setFromEuler(euler);
+
+                    const lookDir = new THREE.Vector3();
+                    camera.getWorldDirection(lookDir);
+                    const targetBlock = raycastVoxel(camera.position, lookDir, 6.8);
+                    if (targetBlock) {
+                        highlightBox.visible = true;
+                        highlightBox.position.set(targetBlock.x, targetBlock.y, targetBlock.z);
+                    } else {
+                        highlightBox.visible = false;
+                    }
+
+                    if (mobs.length < 10 && Math.random() < 0.02) {
+                        spawnMob(isNight || Math.random() < 0.45);
+                    }
+
+                    for (let i = mobs.length - 1; i >= 0; i--) {
+                        const m = mobs[i];
+                        m.vy -= 18 * dt;
+                        m.mesh.position.y += m.vy * dt;
+
+                        const groundY = Math.round(m.mesh.position.y - 0.1);
+                        if (hasBlockAt(m.mesh.position.x, groundY, m.mesh.position.z)) {
+                            m.mesh.position.y = groundY + 0.5;
+                            m.vy = 0;
+                        }
+
+                        const dx = player.pos.x - m.mesh.position.x;
+                        const dz = player.pos.z - m.mesh.position.z;
+                        const dist = Math.hypot(dx, dz);
+
+                        if (m.hostile && dist < 14 && player.mode === 'survival') {
+                            const angle = Math.atan2(dx, dz);
+                            m.mesh.rotation.y = angle;
+                            const stepX = m.mesh.position.x + Math.sin(angle) * 2.3 * dt;
+                            const stepZ = m.mesh.position.z + Math.cos(angle) * 2.3 * dt;
+
+                            if (hasBlockAt(stepX, Math.round(m.mesh.position.y + 0.5), stepZ) && m.vy === 0) {
+                                m.vy = 6.5;
+                            } else {
+                                m.mesh.position.x = stepX;
+                                m.mesh.position.z = stepZ;
+                            }
+
+                            if (dist < 1.5) {
+                                m.attackCooldown -= dt;
+                                if (m.attackCooldown <= 0) {
+                                    m.attackCooldown = 1.2;
+                                    player.health = Math.max(0, player.health - 2);
+                                    sfx.playDamage();
+                                    const dmgOverlay = document.getElementById('damage-overlay');
+                                    dmgOverlay.style.opacity = '1';
+                                    setTimeout(() => dmgOverlay.style.opacity = '0', 220);
+                                    updateHostHUD();
+                                    syncControllerState();
+
+                                    if (player.health <= 0) {
+                                        player.health = 20;
+                                        player.pos.set(0, 12, 0);
+                                        showHostToast("💀 Sei stato sconfitto! Sei rinato al punto iniziale.");
+                                        updateHostHUD();
+                                        syncControllerState();
+                                    }
+                                }
+                            }
+                        } else {
+                            if (Math.random() < 0.02) m.wanderDir += (Math.random() - 0.5) * 2;
+                            m.mesh.rotation.y = m.wanderDir;
+                            m.mesh.position.x += Math.sin(m.wanderDir) * 1.1 * dt;
+                            m.mesh.position.z += Math.cos(m.wanderDir) * 1.1 * dt;
+                        }
+                    }
+
+                    document.getElementById('pos-display').textContent = `X: ${Math.round(player.pos.x)} Y: ${Math.round(player.pos.y)} Z: ${Math.round(player.pos.z)}`;
+                    document.getElementById('mob-count').textContent = `Creature: ${mobs.length}`;
+                }
+
+                renderer.render(scene, camera);
+            }
+
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+
+            window.onload = () => {
+                generateWorld();
+                updateHostHUD();
+                initHostP2P();
+                requestAnimationFrame(animate);
+            };
+        } else {
+            // ============================================================================
+            // LOGICA MODALITÀ 2: CONTROLLER SMARTPHONE P2P
+            // ============================================================================
+            document.getElementById('host-container').classList.add('hidden');
+            document.getElementById('controller-container').classList.remove('hidden');
+
+            let peer = null;
+            let conn = null;
+            let ctrlState = {
+                mode: 'survival',
+                health: 20,
+                selectedSlot: 0,
+                hotbar: ['grass', 'dirt', 'stone', 'wood', 'planks', 'sword', 'apple', 'glass'],
+                inventory: {
+                    grass: 24, dirt: 16, stone: 12, wood: 8, planks: 16,
+                    leaves: 10, sand: 10, brick: 8, glass: 8, gold: 4,
+                    sword: 1, apple: 5
+                }
+            };
+
+            const connDot = document.getElementById('ctrl-conn-dot');
+            const connText = document.getElementById('ctrl-conn-text');
+
+            function sendToHost(payload) {
+                if (conn && conn.open) {
+                    conn.send(payload);
+                }
+            }
+
+            function initControllerP2P() {
+                peer = new Peer();
+                peer.on('open', () => {
+                    conn = peer.connect(targetHostPeerId, { reliable: true });
+                    conn.on('open', () => {
+                        connDot.className = 'w-3 h-3 rounded-full bg-emerald-400';
+                        connText.textContent = 'CONNESSO AL PC';
+                        connText.className = 'text-xs font-bold tracking-wider uppercase text-emerald-400';
+                        sendToHost({ type: 'request_sync' });
+                    });
+                    conn.on('data', (data) => {
+                        if (data.type === 'state_sync') {
+                            ctrlState = { ...ctrlState, ...data.state };
+                            renderControllerUI();
+                        }
+                    });
+                    conn.on('close', () => {
+                        connDot.className = 'w-3 h-3 rounded-full bg-red-500';
+                        connText.textContent = 'DISCONNESSO';
+                    });
+                });
+                peer.on('error', (err) => {
+                    connText.textContent = 'ERRORE RETE P2P';
+                    console.error(err);
+                });
+            }
+
+            function renderControllerUI() {
+                document.getElementById('ctrl-health').textContent = `❤️ ${Math.ceil(ctrlState.health)}`;
+                const modeTag = document.getElementById('ctrl-mode-tag');
+                modeTag.textContent = ctrlState.mode === 'creative' ? 'CREATIVA' : 'SOPRAVVIVENZA';
+                modeTag.className = ctrlState.mode === 'creative'
+                    ? 'px-2 py-0.5 rounded bg-amber-500/30 border border-amber-400/50 text-amber-300 font-bold text-[10px]'
+                    : 'px-2 py-0.5 rounded bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 font-bold text-[10px]';
+
+                const hotbarEl = document.getElementById('ctrl-hotbar');
+                hotbarEl.innerHTML = '';
+                ctrlState.hotbar.forEach((itemKey, idx) => {
+                    const item = ITEMS[itemKey] || ITEMS.grass;
+                    const count = ctrlState.mode === 'creative' ? '∞' : (ctrlState.inventory[itemKey] || 0);
+                    const btn = document.createElement('button');
+                    btn.className = `w-11 h-11 rounded-lg flex flex-col items-center justify-center relative border-2 transition ${idx === ctrlState.selectedSlot ? 'border-amber-400 bg-zinc-700 scale-105' : 'border-zinc-700 bg-zinc-800/90'}`;
+                    btn.innerHTML = `
+                        <span class="text-lg leading-none">${item.icon}</span>
+                        <span class="text-[9px] font-bold text-gray-200 leading-none mt-0.5">${count}</span>
+                    `;
+                    btn.onclick = () => {
+                        ctrlState.selectedSlot = idx;
+                        sendToHost({ type: 'select_slot', slot: idx });
+                        renderControllerUI();
+                    };
+                    hotbarEl.appendChild(btn);
+                });
+
+                const activeItem = ITEMS[ctrlState.hotbar[ctrlState.selectedSlot]];
+                document.getElementById('ctrl-active-item-label').textContent = activeItem ? activeItem.name : '';
+
+                const tabSurv = document.getElementById('tab-survival');
+                const tabCrea = document.getElementById('tab-creative');
+                if (ctrlState.mode === 'creative') {
+                    tabCrea.className = 'px-3 py-1 rounded-lg text-xs font-bold bg-amber-500 text-black transition';
+                    tabSurv.className = 'px-3 py-1 rounded-lg text-xs font-bold text-gray-300 hover:text-white transition';
+                    document.getElementById('inv-source-title').textContent = 'Catalogo Creativa (Risorse Infinite)';
+                } else {
+                    tabSurv.className = 'px-3 py-1 rounded-lg text-xs font-bold bg-emerald-600 text-white transition';
+                    tabCrea.className = 'px-3 py-1 rounded-lg text-xs font-bold text-gray-300 hover:text-white transition';
+                    document.getElementById('inv-source-title').textContent = 'Zaino Sopravvivenza (Tocca per equipaggiare)';
+                }
+
+                const invGrid = document.getElementById('ctrl-inv-grid');
+                invGrid.innerHTML = '';
+                ALL_ITEM_KEYS.forEach((key) => {
+                    const item = ITEMS[key];
+                    const qty = ctrlState.mode === 'creative' ? '∞' : (ctrlState.inventory[key] || 0);
+                    const isAvailable = ctrlState.mode === 'creative' || qty > 0;
+
+                    const card = document.createElement('button');
+                    card.className = `p-2 rounded-xl border flex flex-col items-center justify-center transition ${isAvailable ? 'bg-zinc-800 border-white/15 active:scale-95' : 'bg-zinc-900/40 border-white/5 opacity-40'}`;
+                    card.innerHTML = `
+                        <span class="text-2xl mb-1">${item.icon}</span>
+                        <span class="text-[10px] font-semibold text-gray-200 truncate w-full text-center">${item.name.split(' ')[0]}</span>
+                        <span class="text-[10px] font-bold text-amber-400">${qty}</span>
+                    `;
+                    card.onclick = () => {
+                        document.getElementById('inv-detail-name').textContent = `${item.icon} ${item.name}`;
+                        document.getElementById('inv-detail-desc').textContent = item.desc;
+                        if (isAvailable) {
+                            ctrlState.hotbar[ctrlState.selectedSlot] = key;
+                            sendToHost({ type: 'equip_item', slot: ctrlState.selectedSlot, itemKey: key });
+                            renderControllerUI();
+                        }
+                    };
+                    invGrid.appendChild(card);
+                });
+
+                const invHotbarEl = document.getElementById('ctrl-inv-hotbar-slots');
+                invHotbarEl.innerHTML = '';
+                ctrlState.hotbar.forEach((itemKey, idx) => {
+                    const item = ITEMS[itemKey] || ITEMS.grass;
+                    const slotBtn = document.createElement('button');
+                    slotBtn.className = `p-2 rounded-xl border-2 flex flex-col items-center justify-center ${idx === ctrlState.selectedSlot ? 'border-amber-400 bg-zinc-700' : 'border-zinc-700 bg-zinc-800'}`;
+                    slotBtn.innerHTML = `
+                        <span class="text-[9px] text-gray-400">Slot ${idx + 1}</span>
+                        <span class="text-xl">${item.icon}</span>
+                    `;
+                    slotBtn.onclick = () => {
+                        ctrlState.selectedSlot = idx;
+                        sendToHost({ type: 'select_slot', slot: idx });
+                        renderControllerUI();
+                    };
+                    invHotbarEl.appendChild(slotBtn);
+                });
+            }
+
+            const joyZone = document.getElementById('left-joy-zone');
+            const joyStick = document.getElementById('left-joy-stick');
+            let joyTouchId = null;
+
+            joyZone.addEventListener('touchstart', (e) => {
+                e.preventDefault();
+                const touch = e.changedTouches[0];
+                joyTouchId = touch.identifier;
+                updateJoystick(touch);
+            }, { passive: false });
+
+            joyZone.addEventListener('touchmove', (e) => {
+                e.preventDefault();
+                for (let t of e.changedTouches) {
+                    if (t.identifier === joyTouchId) updateJoystick(t);
+                }
+            }, { passive: false });
+
+            const resetJoystick = (e) => {
+                for (let t of e.changedTouches) {
+                    if (t.identifier === joyTouchId) {
+                        joyTouchId = null;
+                        joyStick.style.transform = 'translate(0px, 0px)';
+                        sendToHost({ type: 'move', x: 0, y: 0 });
+                    }
+                }
+            };
+            joyZone.addEventListener('touchend', resetJoystick);
+            joyZone.addEventListener('touchcancel', resetJoystick);
+
+            function updateJoystick(touch) {
+                const rect = joyZone.getBoundingClientRect();
+                const centerX = rect.left + rect.width / 2;
+                const centerY = rect.top + rect.height / 2;
+                const maxDist = 42;
+                let dx = touch.clientX - centerX;
+                let dy = touch.clientY - centerY;
+                const dist = Math.hypot(dx, dy);
+                if (dist > maxDist) {
+                    dx = (dx / dist) * maxDist;
+                    dy = (dy / dist) * maxDist;
+                }
+                joyStick.style.transform = `translate(${dx}px, ${dy}px)`;
+                sendToHost({ type: 'move', x: dx / maxDist, y: dy / maxDist });
+            }
+
+            const lookZone = document.getElementById('look-touch-zone');
+            let lookTouchId = null;
+            let lastLookX = 0, lastLookY = 0;
+
+            lookZone.addEventListener('touchstart', (e) => {
+                e.preventDefault();
+                const t = e.changedTouches[0];
+                lookTouchId = t.identifier;
+                lastLookX = t.clientX;
+                lastLookY = t.clientY;
+            }, { passive: false });
+
+            lookZone.addEventListener('touchmove', (e) => {
+                e.preventDefault();
+                for (let t of e.changedTouches) {
+                    if (t.identifier === lookTouchId) {
+                        const dx = t.clientX - lastLookX;
+                        const dy = t.clientY - lastLookY;
+                        lastLookX = t.clientX;
+                        lastLookY = t.clientY;
+                        sendToHost({ type: 'look', dx, dy });
+                    }
+                }
+            }, { passive: false });
+
+            lookZone.addEventListener('touchend', (e) => {
+                for (let t of e.changedTouches) {
+                    if (t.identifier === lookTouchId) lookTouchId = null;
+                }
+            });
+
+            document.getElementById('btn-attack').addEventListener('touchstart', (e) => {
+                e.preventDefault();
+                sendToHost({ type: 'action', action: 'attack' });
+            });
+            document.getElementById('btn-place').addEventListener('touchstart', (e) => {
+                e.preventDefault();
+                sendToHost({ type: 'action', action: 'place' });
+            });
+            document.getElementById('btn-jump').addEventListener('touchstart', (e) => {
+                e.preventDefault();
+                sendToHost({ type: 'action', action: 'jump' });
+            });
+            document.getElementById('btn-fly').addEventListener('touchstart', (e) => {
+                e.preventDefault();
+                sendToHost({ type: 'action', action: 'toggle_fly' });
+            });
+
+            const invModal = document.getElementById('ctrl-inventory-modal');
+            const helpModal = document.getElementById('ctrl-help-modal');
+            const exitModal = document.getElementById('ctrl-exit-modal');
+
+            document.getElementById('btn-open-inv').onclick = () => {
+                renderControllerUI();
+                invModal.classList.remove('hidden');
+            };
+            document.getElementById('btn-close-inv').onclick = () => invModal.classList.add('hidden');
+
+            document.getElementById('tab-survival').onclick = () => {
+                ctrlState.mode = 'survival';
+                sendToHost({ type: 'set_mode', mode: 'survival' });
+                renderControllerUI();
+            };
+            document.getElementById('tab-creative').onclick = () => {
+                ctrlState.mode = 'creative';
+                sendToHost({ type: 'set_mode', mode: 'creative' });
+                renderControllerUI();
+            };
+
+            document.getElementById('btn-craft-sword').onclick = () => {
+                sendToHost({ type: 'craft_sword' });
+            };
+            document.getElementById('btn-heal-creative').onclick = () => {
+                sendToHost({ type: 'cheat_heal' });
+            };
+            document.getElementById('btn-day-time').onclick = () => {
+                sendToHost({ type: 'cheat_day' });
+            };
+
+            document.getElementById('btn-open-help').onclick = () => helpModal.classList.remove('hidden');
+            document.getElementById('btn-close-help').onclick = () => helpModal.classList.add('hidden');
+
+            document.getElementById('btn-exit-game').onclick = () => exitModal.classList.remove('hidden');
+            document.getElementById('btn-cancel-exit').onclick = () => exitModal.classList.add('hidden');
+            document.getElementById('btn-confirm-pause-host').onclick = () => {
+                sendToHost({ type: 'exit_game', action: 'pause' });
+                exitModal.classList.add('hidden');
+            };
+            document.getElementById('btn-confirm-disconnect').onclick = () => {
+                sendToHost({ type: 'exit_game', action: 'disconnect' });
+                if (conn) conn.close();
+                if (peer) peer.destroy();
+                window.location.href = window.location.pathname;
+            };
+
+            renderControllerUI();
+            initControllerP2P();
+        }
+    </script>
+</body>
+</html>
